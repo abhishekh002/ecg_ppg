@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Clinical Oscilloscope Monitor - ECG + PPG</title>
+<style>
+  :root {
+    --bg-screen: #061d15;
+    --bg-deck: #04140d;
+    --border-frame: #0d4a34;
+    --border-inner: #0a3626;
+    --neon-green: #39ff67;
+    --neon-glow: rgba(57, 255, 103, 0.75);
+    --dim-green: #156242;
+    --text-muted: #4eab7d;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  body {
+    background: #020c08;
+    color: var(--neon-green);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Courier New", monospace;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 14px;
+  }
+
+  .monitor-frame {
+    width: 100%;
+    max-width: 1024px;
+    background: var(--bg-screen);
+    border: 2px solid var(--border-frame);
+    border-radius: 8px;
+    box-shadow: 0 12px 35px rgba(0,0,0,0.9), inset 0 0 50px rgba(4, 30, 18, 0.7);
+    padding: 10px 14px 14px 14px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  /* Top Oscilloscope Header */
+  .scope-top-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 2px 14px 6px 14px;
+    font-family: 'Courier New', monospace;
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--neon-green);
+    text-shadow: 0 0 10px var(--neon-glow);
+    letter-spacing: 0.04em;
+  }
+  .hdr-left { text-align: left; }
+  .hdr-center { text-align: center; }
+  .hdr-right { text-align: right; }
+
+  /* Main CRT Oscilloscope Canvas */
+  .canvas-wrapper {
+    position: relative;
+    width: 100%;
+    height: 420px;
+    border: 1px solid var(--border-frame);
+    border-radius: 4px;
+    background: radial-gradient(circle at 50% 50%, #08281c 0%, #041710 100%);
+    overflow: hidden;
+  }
+  #mainScopeCanvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* Bottom Control & Sub-Strip Deck */
+  .scope-bottom-deck {
+    display: grid;
+    grid-template-columns: 145px 1fr 225px;
+    gap: 12px;
+    margin-top: 12px;
+  }
+
+  .deck-card {
+    background: var(--bg-deck);
+    border: 1px solid var(--border-frame);
+    border-radius: 4px;
+    padding: 10px;
+  }
+
+  /* Left Panel: Memory & Trace Controls */
+  .deck-left {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .deck-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .deck-lbl {
+    color: var(--text-muted);
+  }
+  .pill-badge {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 3px;
+    font-size: 11px;
+    font-weight: 800;
+    text-align: center;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+  .pill-on {
+    background: var(--neon-green);
+    color: #032114;
+    box-shadow: 0 0 8px var(--neon-glow);
+  }
+  .pill-off {
+    background: #092e20;
+    color: #3b916a;
+    border: 1px solid #104e35;
+  }
+  .deck-btn-group {
+    display: flex;
+    gap: 6px;
+    margin-top: 4px;
+  }
+  .deck-btn {
+    flex: 1;
+    background: #09261a;
+    color: var(--neon-green);
+    border: 1px solid #165b3e;
+    padding: 5px 4px;
+    font-size: 11px;
+    font-weight: 700;
+    border-radius: 3px;
+    cursor: pointer;
+    text-align: center;
+    line-height: 1.2;
+    transition: background 0.15s;
+  }
+  .deck-btn:hover {
+    background: #124d35;
+    border-color: var(--neon-green);
+  }
+
+  /* Center Panel: Dual Synchronized Mini Strips */
+  .deck-center {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 6px 8px;
+    gap: 8px;
+  }
+  .mini-strip-box {
+    width: 100%;
+    height: 64px;
+    border: 1px solid rgba(20, 89, 62, 0.7);
+    border-radius: 3px;
+    background: #03110a;
+    overflow: hidden;
+    position: relative;
+  }
+  .mini-strip-box canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* Right Panel: Big Beat Rate & Status Tiers */
+  .deck-right {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 8px 12px;
+  }
+  .beat-rate-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border-inner);
+    padding-bottom: 4px;
+  }
+  .beat-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-muted);
+    line-height: 1.1;
+    text-transform: uppercase;
+  }
+  .beat-digits-wrap {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+  }
+  .beat-digits {
+    font-family: 'Courier New', monospace;
+    font-size: 46px;
+    font-weight: 900;
+    color: var(--neon-green);
+    text-shadow: 0 0 14px var(--neon-glow);
+    line-height: 1;
+  }
+  .beat-unit {
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--neon-green);
+  }
+
+  .vitals-sub-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--border-inner);
+  }
+  .sub-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    line-height: 1.15;
+  }
+  .sub-val {
+    font-family: 'Courier New', monospace;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--neon-green);
+  }
+  .sub-lbl {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-muted);
+    text-transform: uppercase;
+  }
+
+  .range-indicator-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-muted);
+    padding-top: 2px;
+  }
+  .range-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .range-box {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border: 1px solid #1c6d4b;
+    background: #09261a;
+    border-radius: 1px;
+  }
+  .range-item.active .range-box {
+    background: var(--neon-green);
+    border-color: var(--neon-green);
+    box-shadow: 0 0 8px var(--neon-glow);
+  }
+  .range-item.active .range-name {
+    color: var(--neon-green);
+  }
+
+  /* Live Source / Status Pill */
+  .status-pill {
+    margin-top: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    color: var(--text-muted);
+    font-family: monospace;
+    padding: 0 4px;
+  }
+  .status-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--neon-green);
+    box-shadow: 0 0 8px var(--neon-glow);
+    margin-right: 6px;
+    animation: blink 2s infinite ease-in-out;
+  }
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+</style>
+</head>
+<body>
+
+<div class="monitor-frame">
+  <!-- Top Markings matching reference photo -->
+  <div class="scope-top-bar">
+    <span class="hdr-left">1.00v</span>
+    <span class="hdr-center">- 0.00s</span>
+    <span class="hdr-right">Auto</span>
+  </div>
+
+  <!-- Main Oscilloscope Display Canvas -->
+  <div class="canvas-wrapper">
+    <canvas id="mainScopeCanvas"></canvas>
+  </div>
+
+  <!-- Bottom Deck matching reference photo -->
+  <div class="scope-bottom-deck">
+    <!-- Left Box: Memory & Trace Controls -->
+    <div class="deck-card deck-left">
+      <div class="deck-row">
+        <span class="deck-lbl">Trace</span>
+        <span class="pill-badge pill-on" id="btnTrace1" onclick="toggleTrace(1)">On</span>
+        <span class="deck-lbl">Mem1</span>
+        <span class="pill-badge pill-off" id="btnMem1" onclick="toggleMem(1)">Off</span>
+      </div>
+      <div class="deck-row">
+        <span class="deck-lbl">Trace</span>
+        <span class="pill-badge pill-on" id="btnTrace2" onclick="toggleTrace(2)">On</span>
+        <span class="deck-lbl">Mem2</span>
+        <span class="pill-badge pill-off" id="btnMem2" onclick="toggleMem(2)">Off</span>
+      </div>
+      <div class="deck-btn-group">
+        <button class="deck-btn" onclick="clearMemory()">Clear<br>Mem</button>
+        <button class="deck-btn" id="btnHold" onclick="toggleHold()">Hold<br>Sweep</button>
+      </div>
+    </div>
+
+    <!-- Center Box: Dual Synchronized Mini Strips (ECG & PPG) -->
+    <div class="deck-card deck-center">
+      <div class="mini-strip-box" title="ECG Lead Continuous Strip">
+        <canvas id="miniEcgCanvas"></canvas>
+      </div>
+      <div class="mini-strip-box" title="PPG Pulse Volume Continuous Wave">
+        <canvas id="miniPpgCanvas"></canvas>
+      </div>
+    </div>
+
+    <!-- Right Box: Beat Rate & Clinical Vitals -->
+    <div class="deck-card deck-right">
+      <div class="beat-rate-header">
+        <span class="beat-label">Beat<br>Rate</span>
+        <div class="beat-digits-wrap">
+          <span class="beat-digits" id="valBeatRate">--</span>
+          <span class="beat-unit">Bpm</span>
+        </div>
+      </div>
+
+      <div class="vitals-sub-row">
+        <div class="sub-col">
+          <span class="sub-val" id="valHeartHigh">--</span>
+          <span class="sub-lbl">Heart</span>
+          <span class="sub-val" id="valHeartLow">--</span>
+        </div>
+        <div class="sub-col">
+          <span class="sub-lbl" style="margin-bottom:2px;">ECG</span>
+          <span class="sub-val" style="font-size:18px;" id="valEcgRate">--</span>
+          <span class="sub-lbl" id="valSpo2">SpO₂ --</span>
+        </div>
+      </div>
+
+      <div class="range-indicator-list">
+        <div class="range-item" id="tierHigh"><span class="range-name">High</span><span class="range-box"></span></div>
+        <div class="range-item" id="tierNormal"><span class="range-name">Normal</span><span class="range-box"></span></div>
+        <div class="range-item" id="tierLow"><span class="range-name">Low</span><span class="range-box"></span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="status-pill">
+    <span><span class="status-dot"></span><span id="connStatus">CONNECTING…</span></span>
+    <span id="deviceInfo">ESP32 / AD8232 + MAX30102 · 100 Hz</span>
+    <span id="rhythmDiagnosis">MODEL: NO READING</span>
+  </div>
+</div>
+
+<script>
+// ======================= Live ECG + PPG oscilloscope =======================
+// Samples arrive over a WebSocket (/ws/live), are queued, and are written into a
+// ring buffer at the device's real sample rate -- one sample at a time -- so the
+// trace sweeps exactly like a bedside monitor. If data stops, the trace stops and
+// the status line says so (nothing is invented).
+const $ = id => document.getElementById(id);
+const mainCanvas = $('mainScopeCanvas'), mainCtx = mainCanvas.getContext('2d');
+const miniEcgCanvas = $('miniEcgCanvas'), miniEcgCtx = miniEcgCanvas.getContext('2d');
+const miniPpgCanvas = $('miniPpgCanvas'), miniPpgCtx = miniPpgCanvas.getContext('2d');
+
+const SWEEP_SEC = 5;            // seconds per full screen sweep
+const STALE_MS = 3000;          // no samples for this long -> SIGNAL LOST
+const CLEAR_VITALS_MS = 15000;  // ...and after this the numbers are blanked, not left looking current
+const MAX_QUEUE_SEC = 60;       // hard cap on buffered backlog
+
+// ---- sample state
+let fs = 100, N = SWEEP_SEC * fs;
+let ecgRing = new Float32Array(N), ppgRing = new Float32Array(N);
+let writeHead = 0, full = false;
+let queue = [], queued = 0, acc = 0, lastReplay = false;
+let activeDevice = null, lastSamplesAt = 0, everLive = false;
+let ecgScale = { init: false, lo: -1, hi: 1 }, ppgScale = { init: false, lo: 0, hi: 1 };
+
+// ---- UI state
+let isHold = false, trace1On = true, trace2On = false, mem1 = null, mem2 = null;
+let vit = {}, bpmHistory = [];
+let lastFrame = performance.now();
+
+function setFs(newFs) {
+  fs = newFs;
+  N = Math.max(50, Math.round(SWEEP_SEC * fs));
+  ecgRing = new Float32Array(N); ppgRing = new Float32Array(N);
+  writeHead = 0; full = false; queue = []; queued = 0; acc = 0;
+  ecgScale.init = false; ppgScale.init = false;
+  mem1 = null; mem2 = null;
+}
+
+function writeSample(e, p) {
+  ecgRing[writeHead] = e; ppgRing[writeHead] = p;
+  writeHead++;
+  if (writeHead >= N) { writeHead = 0; full = true; }
+}
+
+// ---- canvases
+function resizeCanvases() {
+  const dpr = window.devicePixelRatio || 1;
+  [mainCanvas, miniEcgCanvas, miniPpgCanvas].forEach(c => {
+    const w = c.clientWidth, h = c.clientHeight;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+      c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+    }
+  });
+}
+window.addEventListener('resize', resizeCanvases);
+resizeCanvases();
+
+function drawGraticule(ctx, w, h) {
+  ctx.fillStyle = '#061d15';
+  ctx.fillRect(0, 0, w, h);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(40, 160, 90, 0.30)';
+  ctx.setLineDash([2, 5]);
+  for (let i = 1; i < 8; i++) { const y = Math.round(i * (h / 8)); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+  for (let i = 1; i < 10; i++) { const x = Math.round(i * (w / 10)); ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+  ctx.setLineDash([]);
+  const cx = Math.round(w / 2), cy = Math.round(h / 2);
+  ctx.strokeStyle = 'rgba(57, 255, 103, 0.65)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, h); ctx.stroke();
+  for (let y = 0; y <= h; y += 12) {
+    const t = (y % 60 === 0) ? 14 : 7;
+    ctx.beginPath(); ctx.moveTo(cx - t / 2, y); ctx.lineTo(cx + t / 2, y); ctx.stroke();
+  }
+  ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(w, cy); ctx.stroke();
+  for (let x = 0; x <= w; x += 12) {
+    const t = (x % 60 === 0) ? 12 : 6;
+    ctx.beginPath(); ctx.moveTo(x, cy - t / 2); ctx.lineTo(x, cy + t / 2); ctx.stroke();
+  }
+}
+
+function drawMiniGrid(ctx, w, h) {
+  ctx.fillStyle = '#03110a';
+  ctx.fillRect(0, 0, w, h);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(30, 120, 68, 0.22)';
+  ctx.setLineDash([2, 6]);
+  for (let y = h / 3; y < h; y += h / 3) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+  for (let x = w / 8; x < w; x += w / 8) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+  ctx.setLineDash([]);
+}
+
+// ---- auto-scaling: follows the signal's range over the last sweep, eased so it doesn't jitter
+function updateScale(scale, ring) {
+  const valid = full ? N : writeHead;
+  if (valid < 2) return;
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < valid; i++) { const v = ring[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
+  const pad = (hi - lo) * 0.1 || 1;
+  lo -= pad; hi += pad;
+  if (!scale.init) { scale.lo = lo; scale.hi = hi; scale.init = true; }
+  else { scale.lo += (lo - scale.lo) * 0.08; scale.hi += (hi - scale.hi) * 0.08; }
+}
+const norm = (v, s) => (v - (s.lo + s.hi) / 2) / Math.max(1e-9, s.hi - s.lo);   // about -0.5 .. 0.5
+
+// ---- consume queued samples at the device's real rate
+function drain(dt, now) {
+  if (!queued) { acc = 0; return; }
+  const lagS = queued / fs;
+  // Live streams may catch up gently after a stall (e.g. tab in background); legacy batch replays never speed up.
+  const speed = lastReplay ? 1 : 1 + Math.min(3, Math.max(0, lagS - 1.5) * 0.3);
+  acc += dt * fs * speed;
+  let n = Math.floor(acc); acc -= n;
+  if (n > 0) lastSamplesAt = now;
+  while (n > 0 && queue.length) {
+    const c = queue[0];
+    const take = Math.min(n, c.e.length - c.i);
+    for (let k = 0; k < take; k++) writeSample(c.e[c.i + k], c.p[c.i + k]);
+    c.i += take; n -= take; queued -= take;
+    if (c.i >= c.e.length) queue.shift();
+  }
+}
+
+function strokeTrace(ctx, ring, scale, w, h, color, lineWidth) {
+  const gap = Math.max(2, Math.round(N * 0.05));          // erase gap ahead of the sweep head
+  const stride = Math.max(1, Math.floor(N / (w * 1.5)));
+  ctx.strokeStyle = color; ctx.lineWidth = lineWidth;
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.shadowColor = color; ctx.shadowBlur = 10;
+  ctx.beginPath();
+  let pen = false;
+  for (let i = 0; i < N; i += stride) {
+    if ((!full && i >= writeHead) || ((i - writeHead + N) % N) < gap) { pen = false; continue; }
+    const x = (i / N) * w, y = h * 0.5 - norm(ring[i], scale) * h * 0.8;
+    if (pen) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+    pen = true;
+  }
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+}
+
+function strokeMemory(ctx, arr, w, h, color) {
+  if (!arr) return;
+  ctx.strokeStyle = color; ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  for (let k = 0; k < arr.length; k++) {
+    const x = (k / N) * w, y = h * 0.5 - arr[k] * h * 0.8;
+    if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+}
+
+function snapshotMemory(ring, scale) {
+  const valid = full ? N : writeHead, start = full ? writeHead : 0;
+  const out = new Float32Array(valid);
+  for (let k = 0; k < valid; k++) out[k] = norm(ring[(start + k) % N], scale);
+  return out;
+}
+
+function drawMini(ctx, canvas, ring, scale, live, yBase) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.width / dpr, h = canvas.height / dpr;
+  if (w <= 0 || h <= 0) return;
+  ctx.save(); ctx.scale(dpr, dpr);
+  drawMiniGrid(ctx, w, h);
+  const valid = full ? N : writeHead;
+  const M = Math.min(valid, Math.round(fs * 4));          // newest ~4 s, scrolling right to left
+  if (live && M > 1) {
+    ctx.strokeStyle = '#39ff67'; ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    for (let k = 0; k < M; k++) {
+      const v = ring[(writeHead - M + k + N * 2) % N];
+      const x = (k / (M - 1)) * w, y = h * yBase - norm(v, scale) * h * 0.8;
+      if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ---- main loop
+function frame(now) {
+  requestAnimationFrame(frame);
+  resizeCanvases();
+  const dt = Math.min((now - lastFrame) / 1000, 0.25);
+  lastFrame = now;
+  drain(dt, now);                 // acquisition keeps running even while the display is held
+  if (isHold) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const w = mainCanvas.width / dpr, h = mainCanvas.height / dpr;
+  if (w <= 0 || h <= 0) return;
+  const valid = full ? N : writeHead;
+  const hasData = everLive && valid > 1;
+  const signalLost = hasData && (now - lastSamplesAt) > STALE_MS;
+
+  updateScale(ecgScale, ecgRing);
+  updateScale(ppgScale, ppgRing);
+
+  mainCtx.save(); mainCtx.scale(dpr, dpr);
+  drawGraticule(mainCtx, w, h);
+  strokeMemory(mainCtx, mem1, w, h, 'rgba(74, 222, 128, 0.40)');
+  strokeMemory(mainCtx, mem2, w, h, 'rgba(255, 216, 74, 0.35)');
+  if (hasData) {
+    if (trace2On) strokeTrace(mainCtx, ppgRing, ppgScale, w, h, '#ffd84a', 2.0);
+    if (trace1On) strokeTrace(mainCtx, ecgRing, ecgScale, w, h, '#39ff67', 2.6);
+    if (!signalLost) {            // sweep bar + trailing glow
+      const sx = (writeHead / N) * w;
+      mainCtx.strokeStyle = 'rgba(215, 255, 215, 0.85)'; mainCtx.lineWidth = 2;
+      mainCtx.beginPath(); mainCtx.moveTo(sx, 0); mainCtx.lineTo(sx, h); mainCtx.stroke();
+      const g = mainCtx.createLinearGradient(sx - 45, 0, sx, 0);
+      g.addColorStop(0, 'rgba(57, 255, 103, 0)'); g.addColorStop(1, 'rgba(57, 255, 103, 0.22)');
+      mainCtx.fillStyle = g; mainCtx.fillRect(sx - 45, 0, 45, h);
+    }
+  }
+  if (!hasData || signalLost) {
+    mainCtx.fillStyle = signalLost ? '#ffb84a' : '#8ab7a0';
+    mainCtx.font = 'bold 16px Arial'; mainCtx.textAlign = 'center';
+    mainCtx.fillText(signalLost ? 'SIGNAL LOST — WAITING FOR ESP32' : 'WAITING FOR ESP32 ECG DATA', w / 2, h / 2 - 90);
+  }
+  mainCtx.restore();
+
+  drawMini(miniEcgCtx, miniEcgCanvas, ecgRing, ecgScale, hasData, 0.5);
+  drawMini(miniPpgCtx, miniPpgCanvas, ppgRing, ppgScale, hasData, 0.5);
+}
+requestAnimationFrame(frame);
+
+// ---- buttons
+function setPill(id, on) { const el = $(id); el.className = 'pill-badge ' + (on ? 'pill-on' : 'pill-off'); el.textContent = on ? 'On' : 'Off'; }
+function toggleTrace(num) {
+  if (num === 1) { trace1On = !trace1On; setPill('btnTrace1', trace1On); }
+  else { trace2On = !trace2On; setPill('btnTrace2', trace2On); }
+}
+function toggleMem(num) {
+  if (num === 1) { mem1 = mem1 ? null : snapshotMemory(ecgRing, ecgScale); setPill('btnMem1', !!mem1); }
+  else { mem2 = mem2 ? null : snapshotMemory(ppgRing, ppgScale); setPill('btnMem2', !!mem2); }
+}
+function clearMemory() { mem1 = null; mem2 = null; setPill('btnMem1', false); setPill('btnMem2', false); }
+function toggleHold() {
+  isHold = !isHold;
+  const btn = $('btnHold');
+  btn.innerHTML = isHold ? 'Run<br>Sweep' : 'Hold<br>Sweep';
+  btn.style.background = isHold ? '#22c55e' : '#09261a';
+  btn.style.color = isHold ? '#021a10' : '#39ff67';
+}
+setPill('btnTrace2', trace2On);
+
+// ---- vitals
+function mergeVitals(v) {
+  if (!v) return;
+  for (const k of Object.keys(v)) if (v[k] !== null && v[k] !== undefined) vit[k] = v[k];
+  const b = Number(v.bpm);
+  if (Number.isFinite(b) && b > 0 && bpmHistory[bpmHistory.length - 1] !== Math.round(b)) {
+    bpmHistory.push(Math.round(b));
+    if (bpmHistory.length > 60) bpmHistory.shift();
+  }
+  renderVitals();
+}
+
+function renderVitals() {
+  const bpm = Number(vit.bpm), spo2 = Number(vit.spo2);
+  const hasBpm = Number.isFinite(bpm) && bpm > 0, hasSpo2 = Number.isFinite(spo2) && spo2 > 0;
+  $('valBeatRate').textContent = hasBpm ? Math.round(bpm) : '--';
+  $('valEcgRate').textContent = hasBpm ? Math.round(bpm) : '--';
+  $('valSpo2').textContent = hasSpo2 ? `SpO₂ ${Math.round(spo2)}%` : 'SpO₂ --';
+  $('valHeartHigh').textContent = bpmHistory.length ? Math.max(...bpmHistory) : '--';
+  $('valHeartLow').textContent = bpmHistory.length ? Math.min(...bpmHistory) : '--';
+  const label = vit.label ? String(vit.label) : null;
+  const key = label ? label.toLowerCase() : '';
+  $('rhythmDiagnosis').textContent = label ? `RHYTHM MODEL: ${label.toUpperCase()}` : 'MODEL: NO READING';
+  const flagged = key === 'af' || key === 'arrhythmia', clear = key === 'non-af' || key === 'normal';
+  $('tierHigh').className = 'range-item' + (flagged ? ' active' : '');
+  $('tierNormal').className = 'range-item' + (clear ? ' active' : '');
+  $('tierLow').className = 'range-item';
+}
+
+// ---- incoming messages
+function onSamples(msg, now) {
+  const f = Number(msg.fs) || fs;
+  const busy = activeDevice && activeDevice !== msg.device_id && (now - lastSamplesAt) < 10000;
+  if (busy) return;                                       // another device is on screen; show one at a time
+  if (activeDevice !== msg.device_id) { activeDevice = msg.device_id; vit = {}; bpmHistory = []; setFs(f); }
+  else if (f !== fs) setFs(f);
+  mergeVitals(msg.vitals);
+  if (!msg.ecg || !msg.ecg.length) return;
+  const ppg = (msg.ppg && msg.ppg.length === msg.ecg.length) ? msg.ppg : new Array(msg.ecg.length).fill(0);
+  if (msg.backfill) {                                     // history for a fresh page load: draw immediately
+    for (let k = 0; k < msg.ecg.length; k++) writeSample(msg.ecg[k], ppg[k]);
+    everLive = true; lastSamplesAt = now;
+    return;
+  }
+  lastReplay = !!msg.replay;
+  queue.push({ e: msg.ecg, p: ppg, i: 0 });
+  queued += msg.ecg.length;
+  lastSamplesAt = now; everLive = true;
+  while (queued > MAX_QUEUE_SEC * fs && queue.length > 1) { queued -= queue[0].e.length - queue[0].i; queue.shift(); }
+}
+
+function handle(msg) {
+  const now = performance.now();
+  if (msg.type === 'samples') onSamples(msg, now);
+  else if (msg.type === 'vitals') { if (!activeDevice || msg.device_id === activeDevice) mergeVitals(msg.vitals); }
+}
+
+// ---- connection (auto-reconnect)
+let ws = null, wsOpen = false, retry = 0;
+function wsUrl() {
+  const base = (typeof CUSTOM_API_URL !== 'undefined' && CUSTOM_API_URL) ? CUSTOM_API_URL : location.origin;
+  return base.replace(/\/$/, '').replace(/^http/, 'ws') + '/ws/live';
+}
+function connect() {
+  try { ws = new WebSocket(wsUrl()); } catch (e) { scheduleReconnect(); return; }
+  ws.onopen = () => { wsOpen = true; retry = 0; };
+  ws.onmessage = ev => { let m; try { m = JSON.parse(ev.data); } catch (e) { return; } handle(m); };
+  ws.onclose = () => { wsOpen = false; scheduleReconnect(); };
+  ws.onerror = () => { try { ws.close(); } catch (e) {} };
+}
+function scheduleReconnect() { retry++; setTimeout(connect, Math.min(5000, 500 * retry)); }
+connect();
+setInterval(() => { if (wsOpen) { try { ws.send('ping'); } catch (e) {} } }, 15000);
+
+// ---- status line (4x per second)
+const dot = document.querySelector('.status-dot');
+setInterval(() => {
+  const now = performance.now(), silent = now - lastSamplesAt;
+  let text, ok = false;
+  if (!wsOpen) text = 'API OFFLINE — RECONNECTING…';
+  else if (!everLive) text = 'CONNECTED · WAITING FOR ESP32 DATA';
+  else if (silent <= STALE_MS) { text = `LIVE · ${activeDevice} · LAG ${(queued / fs).toFixed(1)}s`; ok = true; }
+  else text = `SIGNAL LOST · NO DATA FOR ${Math.floor(silent / 1000)}s`;
+  $('connStatus').textContent = text;
+  $('deviceInfo').textContent = activeDevice ? `${activeDevice} · ${fs} Hz` : 'ESP32 / AD8232 + MAX30102';
+  if (dot) { dot.style.background = ok ? '' : '#ffb84a'; dot.style.boxShadow = ok ? '' : '0 0 8px rgba(255,184,74,.7)'; }
+  if (everLive && silent > CLEAR_VITALS_MS && Object.keys(vit).length) { vit = {}; renderVitals(); }
+}, 250);
+renderVitals();
+</script>
+</body>
+</html>

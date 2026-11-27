@@ -1,0 +1,3 @@
+patient_id,ecg_path,ppg_path,fs,rhythm
+patient_001,data/raw/patient_001_ecg.csv,data/raw/patient_001_ppg.csv,100,normal
+patient_001,data/raw/patient_001_ecg_02.csv,data/raw/patient_001_ppg_02.csv,100,arrhythmia

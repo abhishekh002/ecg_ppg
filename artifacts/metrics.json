@@ -1,0 +1,56 @@
+{
+  "task": "AF_vs_non_AF (MIMIC PERform)",
+  "evaluation": "held-out patient-group fold; no patient appears in both sets",
+  "accuracy": 0.8571428571428571,
+  "balanced_accuracy": 0.8333333333333333,
+  "sensitivity_arrhythmia": 1.0,
+  "specificity_normal": 0.6666666666666666,
+  "precision_arrhythmia": 0.8,
+  "f1_arrhythmia": 0.8888888888888888,
+  "roc_auc": 1.0,
+  "confusion_matrix_labels_0_normal_1_arrhythmia": [
+    [
+      2,
+      1
+    ],
+    [
+      0,
+      4
+    ]
+  ],
+  "classification_report": {
+    "non_AF_normal": {
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1-score": 0.8,
+      "support": 3.0
+    },
+    "AF_arrhythmia": {
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1-score": 0.8888888888888888,
+      "support": 4.0
+    },
+    "accuracy": 0.8571428571428571,
+    "macro avg": {
+      "precision": 0.9,
+      "recall": 0.8333333333333333,
+      "f1-score": 0.8444444444444444,
+      "support": 7.0
+    },
+    "weighted avg": {
+      "precision": 0.8857142857142858,
+      "recall": 0.8571428571428571,
+      "f1-score": 0.8507936507936508,
+      "support": 7.0
+    }
+  },
+  "records_total_used": 35,
+  "records_train": 28,
+  "records_test": 7,
+  "patients_total": 35,
+  "patients_train": 28,
+  "patients_test": 7,
+  "skipped_records": 0,
+  "label_rule": "MIMIC PERform: non-AF=0, AF=1; predicts AF vs non-AF only"
+}
