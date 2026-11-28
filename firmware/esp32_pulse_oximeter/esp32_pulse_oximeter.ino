@@ -1,173 +1,348 @@
 /*
- * ESP32 -> FastAPI streamer: AD8232 (ECG) + MAX30102 (PPG) + DS18B20 (body temp) + DHT22 (room temp/humidity)
- * Posts 25-sample chunks at 100 Hz to http://<API_HOST>:8000/api/stream
- *
- * Libraries: SparkFun MAX3010x, OneWire, DallasTemperature, DHT sensor library (Adafruit)
- * Research prototype only - not a medical device.
- */
+  ESP32 ECG monitor with 128x64 I2C OLED and optional MAX30102.
+
+  AD8232: OUT -> GPIO36/VP, LO- -> GPIO2, LO+ -> GPIO4, 3V3, GND.
+  OLED:   SDA -> GPIO21, SCL -> GPIO22, VIN -> 3V3, GND.
+  MAX30102 (optional): SDA -> GPIO21, SCL -> GPIO22, VIN -> 3V3, GND.
+
+  Libraries:
+    - Adafruit SSD1306
+    - Adafruit GFX
+    - SparkFun MAX3010x
+
+  API must be running with the updated project files. Research/demo only;
+  this is not a medical device or a diagnosis.
+*/
+
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
 #include "MAX30105.h"
-#include <OneWire.h>
-#include <DallasTemperature.h>
-#include <DHT.h>
 
-// ---------- EDIT THESE ----------
-const char* WIFI_SSID = "abhishekh";
-const char* WIFI_PASS = "tiwari";
-const char* API_HOST  = "192.168.1.50";   // your computer's LAN IP
-const int   API_PORT  = 8000;
+// Wi-Fi and API settings
+const char* WIFI_SSID = "realme narzo 60 5G";
+const char* WIFI_PASS = "f6pqseek";
+const char* API_BASE  = "http://10.243.74.31:8000"; // laptop IPv4; check with ipconfig
 const char* DEVICE_ID = "esp32-01";
-// --------------------------------
 
-// Pins
-#define ECG_PIN   36
-#define LO_MINUS  2
-#define LO_PLUS   4
-#define DS_PIN    15
-#define DHT_PIN   5
-#define DHT_TYPE  DHT22
+// Wiring
+constexpr int ECG_PIN  = 36; // AD8232 OUT -> VP / GPIO36
+constexpr int LO_MINUS = 2;  // AD8232 LO- -> GPIO2
+constexpr int LO_PLUS  = 4;  // AD8232 LO+ -> GPIO4
+constexpr int SDA_PIN  = 21;
+constexpr int SCL_PIN  = 22;
 
-// Streaming
-const int   FS          = 100;                 // Hz
-const int   CHUNK       = 25;                  // samples per POST (0.25 s)
-const uint32_t PERIOD_US = 1000000UL / FS;
+constexpr int FS = 100;
+constexpr int CHUNK = 25;
+constexpr int OLED_WIDTH = 128;
+constexpr int OLED_HEIGHT = 64;
+constexpr int HISTORY = 128;
 
+Adafruit_SSD1306 display(OLED_WIDTH, OLED_HEIGHT, &Wire, -1);
 MAX30105 ppgSensor;
-OneWire oneWire(DS_PIN);
-DallasTemperature ds18(&oneWire);
-DHT dht(DHT_PIN, DHT_TYPE);
-
-struct Chunk {
-  float ecg[CHUNK];
-  float ppg[CHUNK];
-  float bodyTemp, roomTemp, humidity;   // NAN when unavailable
-};
 
 QueueHandle_t chunkQueue;
+SemaphoreHandle_t i2cMutex;
 
-float bodyTemp = NAN, roomTemp = NAN, humidity = NAN;
-uint32_t lastIR = 0;
+struct SampleChunk {
+  uint16_t ecg[CHUNK];
+  uint32_t ppg[CHUNK];
+  bool hasPpg;
+};
 
-// ---------- sender task (core 0) so HTTP never blocks sampling ----------
-void senderTask(void*) {
-  Chunk c;
-  HTTPClient http;
-  String url = String("http://") + API_HOST + ":" + API_PORT + "/api/stream";
-  http.setReuse(true);
-  for (;;) {
-    if (xQueueReceive(chunkQueue, &c, portMAX_DELAY) != pdTRUE) continue;
-    if (WiFi.status() != WL_CONNECTED) { WiFi.reconnect(); continue; }
+volatile bool ecgLeadsConnected = false;
+volatile bool ppgConnected = false;
+volatile int latestEcgAdc = 0;
+volatile int httpStatus = 0;
 
-    String json;
-    json.reserve(1200);
-    json += "{\"device_id\":\""; json += DEVICE_ID; json += "\",\"fs\":"; json += FS;
-    json += ",\"ecg\":[";
-    for (int i = 0; i < CHUNK; i++) { if (i) json += ','; json += String(c.ecg[i], 4); }
-    json += "],\"ppg\":[";
-    for (int i = 0; i < CHUNK; i++) { if (i) json += ','; json += String(c.ppg[i], 0); }
-    json += "]";
-    if (!isnan(c.bodyTemp)) { json += ",\"body_temp_c\":"; json += String(c.bodyTemp, 2); }
-    if (!isnan(c.roomTemp)) { json += ",\"room_temp_c\":"; json += String(c.roomTemp, 1); }
-    if (!isnan(c.humidity)) { json += ",\"humidity\":"; json += String(c.humidity, 0); }
-    json += "}";
+bool oledReady = false;
+uint16_t ecgHistory[HISTORY] = {};
+volatile uint16_t historyHead = 0;
+volatile uint32_t lastPpgProbeMs = 0;
 
-    http.begin(url);
-    http.addHeader("Content-Type", "application/json");
-    http.setTimeout(2000);
-    int code = http.POST(json);
-    if (code != 200 && code != 201 && code != 202 && code != 204) {
-      Serial.printf("POST failed: %d\n", code);
+uint32_t lastWifiAttemptMs = 0;
+uint32_t lastHealthCheckMs = 0;
+uint32_t lastDisplayMs = 0;
+
+void probePpg() {
+  if (millis() - lastPpgProbeMs < 2000) return;
+  lastPpgProbeMs = millis();
+
+  if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(20)) != pdTRUE) return;
+
+  Wire.beginTransmission(0x57); // MAX30102 I2C address
+  const bool found = (Wire.endTransmission() == 0);
+
+  if (found && !ppgConnected) {
+    ppgConnected = ppgSensor.begin(Wire, I2C_SPEED_FAST);
+    if (ppgConnected) {
+      ppgSensor.setup(0x3F, 1, 2, FS, 411, 16384);
+      Serial.println("MAX30102 connected");
     }
-    http.end();
+  } else if (!found && ppgConnected) {
+    ppgConnected = false;
+    Serial.println("MAX30102 disconnected; sending ECG only");
+  }
+
+  xSemaphoreGive(i2cMutex);
+}
+
+void samplerTask(void*) {
+  SampleChunk chunk = {};
+  int count = 0;
+  bool leadOffInChunk = false;
+  TickType_t lastWake = xTaskGetTickCount();
+
+  for (;;) {
+    vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(10)); // 100 samples/second
+    probePpg();
+
+    const bool leadsOff = digitalRead(LO_PLUS) || digitalRead(LO_MINUS);
+    ecgLeadsConnected = !leadsOff;
+
+    if (leadsOff) {
+      count = 0;
+      leadOffInChunk = true;
+      continue;
+    }
+
+    const uint16_t adc = analogRead(ECG_PIN);
+    latestEcgAdc = adc;
+
+    ecgHistory[historyHead] = adc;
+    historyHead = (historyHead + 1) % HISTORY;
+
+    chunk.ecg[count] = adc;
+    chunk.hasPpg = ppgConnected;
+
+    if (ppgConnected &&
+        xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+      ppgSensor.check();
+      bool gotSample = false;
+
+      while (ppgSensor.available()) {
+        chunk.ppg[count] = ppgSensor.getFIFOIR();
+        ppgSensor.nextSample();
+        gotSample = true;
+      }
+
+      xSemaphoreGive(i2cMutex);
+
+      if (!gotSample) {
+        chunk.ppg[count] = (count > 0) ? chunk.ppg[count - 1] : 0;
+      }
+    }
+
+    ++count;
+
+    if (count >= CHUNK) {
+      if (!leadOffInChunk) {
+        if (xQueueSend(chunkQueue, &chunk, 0) != pdTRUE) {
+          Serial.println("Upload queue full; chunk dropped");
+        }
+      }
+      count = 0;
+      leadOffInChunk = false;
+    }
   }
 }
 
-void connectWiFi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.print("WiFi");
-  while (WiFi.status() != WL_CONNECTED) { delay(400); Serial.print('.'); }
-  Serial.print(" connected, IP: "); Serial.println(WiFi.localIP());
+void sendChunk(const SampleChunk& chunk) {
+  if (WiFi.status() != WL_CONNECTED) {
+    httpStatus = -1;
+    return;
+  }
+
+  String body;
+  body.reserve(1000);
+  body = "{\"device_id\":\"";
+  body += DEVICE_ID;
+  body += "\",\"fs\":";
+  body += FS;
+  body += ",\"ecg\":[";
+
+  for (int i = 0; i < CHUNK; ++i) {
+    if (i) body += ',';
+    body += String(chunk.ecg[i]);
+  }
+
+  body += "],\"ppg\":";
+
+  if (chunk.hasPpg) {
+    body += '[';
+    for (int i = 0; i < CHUNK; ++i) {
+      if (i) body += ',';
+      body += String(chunk.ppg[i]);
+    }
+    body += ']';
+  } else {
+    body += "null"; // No fake PPG signal
+  }
+
+  body += '}';
+
+  HTTPClient http;
+  http.begin(String(API_BASE) + "/api/stream");
+  http.addHeader("Content-Type", "application/json");
+  http.setTimeout(2500);
+
+  httpStatus = http.POST(body);
+
+  if (httpStatus >= 200 && httpStatus < 300) {
+    Serial.printf("Upload OK: HTTP %d; PPG %s\n",
+                  httpStatus, chunk.hasPpg ? "connected" : "absent");
+  } else {
+    Serial.printf("POST failed: HTTP %d\n", httpStatus);
+    if (httpStatus > 0) Serial.println(http.getString());
+  }
+
+  http.end();
+}
+
+void checkApi() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (millis() - lastHealthCheckMs < 5000) return;
+  lastHealthCheckMs = millis();
+
+  HTTPClient http;
+  http.begin(String(API_BASE) + "/api/health");
+  http.setTimeout(1500);
+  httpStatus = http.GET();
+  http.end();
+}
+
+void drawDisplay() {
+  if (!oledReady || millis() - lastDisplayMs < 150) return;
+  lastDisplayMs = millis();
+
+  if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(20)) != pdTRUE) return;
+
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+  display.setTextSize(1);
+
+  display.setCursor(0, 0);
+  display.print("ECG ");
+  display.print(ecgLeadsConnected ? "LEADS OK" : "LEADS OFF");
+
+  display.setCursor(0, 10);
+  display.print("WiFi ");
+  display.print(WiFi.status() == WL_CONNECTED ? "OK" : "OFF");
+  display.print("  API ");
+  if (httpStatus == 202 || httpStatus == 200) display.print("OK");
+  else if (httpStatus < 0) display.print("ERR");
+  else display.print("...");
+
+  display.setCursor(0, 20);
+  display.print("PPG ");
+  display.print(ppgConnected ? "CONNECTED" : "NOT CONNECTED");
+  display.setCursor(83, 20);
+  display.print("ADC:");
+  display.print(latestEcgAdc);
+
+  uint16_t samples[HISTORY];
+  const uint16_t head = historyHead;
+
+  for (int i = 0; i < HISTORY; ++i) {
+    samples[i] = ecgHistory[(head + i) % HISTORY];
+  }
+
+  uint16_t low = 4095;
+  uint16_t high = 0;
+
+  for (int i = 0; i < HISTORY; ++i) {
+    if (samples[i] < low) low = samples[i];
+    if (samples[i] > high) high = samples[i];
+  }
+
+  if (high - low < 10) {
+    low = (low > 5) ? low - 5 : 0;
+    high = (high < 4090) ? high + 5 : 4095;
+  }
+
+  if (ecgLeadsConnected) {
+    for (int x = 1; x < HISTORY; ++x) {
+      int y0 = 62 - (int)((uint32_t)(samples[x - 1] - low) * 27 / (high - low));
+      int y1 = 62 - (int)((uint32_t)(samples[x] - low) * 27 / (high - low));
+      display.drawLine(x - 1, y0, x, y1, SSD1306_WHITE);
+    }
+  } else {
+    display.setCursor(28, 43);
+    display.print("NO ECG SIGNAL");
+  }
+
+  display.display();
+  xSemaphoreGive(i2cMutex);
 }
 
 void setup() {
   Serial.begin(115200);
-  pinMode(LO_PLUS, INPUT);
+
   pinMode(LO_MINUS, INPUT);
+  pinMode(LO_PLUS, INPUT);
   analogReadResolution(12);
   analogSetPinAttenuation(ECG_PIN, ADC_11db);
 
-  Wire.begin(21, 22);
+  i2cMutex = xSemaphoreCreateMutex();
+
+  Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(400000);
-  if (!ppgSensor.begin(Wire, I2C_SPEED_FAST)) {
-    Serial.println("MAX30102 not found - check wiring");
-    while (true) delay(1000);
+
+  oledReady = display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  if (!oledReady) oledReady = display.begin(SSD1306_SWITCHCAPVCC, 0x3D);
+
+  if (oledReady) {
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+    display.setCursor(0, 0);
+    display.println("ECG monitor starting");
+    display.println("Connecting WiFi...");
+    display.display();
+  } else {
+    Serial.println("OLED not found at 0x3C or 0x3D; check wiring");
   }
-  // ledBrightness, sampleAverage, ledMode(2=Red+IR), sampleRate, pulseWidth, adcRange
-  ppgSensor.setup(0x3F, 1, 2, FS, 411, 16384);
 
-  ds18.begin();
-  ds18.setWaitForConversion(false);
-  dht.begin();
+  ppgConnected = ppgSensor.begin(Wire, I2C_SPEED_FAST);
+  if (ppgConnected) {
+    ppgSensor.setup(0x3F, 1, 2, FS, 411, 16384);
+  }
 
-  connectWiFi();
+  Serial.println(ppgConnected
+                   ? "MAX30102 found"
+                   : "MAX30102 absent; ECG-only mode");
 
-  chunkQueue = xQueueCreate(8, sizeof(Chunk));
-  xTaskCreatePinnedToCore(senderTask, "sender", 8192, nullptr, 1, nullptr, 0);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  lastWifiAttemptMs = millis();
+
+  chunkQueue = xQueueCreate(8, sizeof(SampleChunk));
+
+  xTaskCreatePinnedToCore(
+    samplerTask,
+    "ECG sampler",
+    4096,
+    nullptr,
+    3,
+    nullptr,
+    1
+  );
 }
 
 void loop() {
-  static Chunk c;
-  static int n = 0;
-  static uint32_t nextTick = micros();
-  static uint32_t lastTempMs = 0;
-  static bool dsPending = false;
-
-  // Slow sensors: DS18B20 every 2 s (non-blocking), DHT22 every 4 s
-  uint32_t now = millis();
-  if (!dsPending && now - lastTempMs > 2000) { ds18.requestTemperatures(); dsPending = true; lastTempMs = now; }
-  if (dsPending && now - lastTempMs > 800) {
-    float t = ds18.getTempCByIndex(0);
-    if (t > -50 && t < 85) bodyTemp = t;
-    dsPending = false;
-  }
-  static uint32_t lastDht = 0;
-  if (now - lastDht > 4000) {
-    lastDht = now;
-    float h = dht.readHumidity(), t = dht.readTemperature();
-    if (!isnan(h)) humidity = h;
-    if (!isnan(t)) roomTemp = t;
+  if (WiFi.status() != WL_CONNECTED &&
+      millis() - lastWifiAttemptMs > 10000) {
+    lastWifiAttemptMs = millis();
+    WiFi.reconnect();
   }
 
-  // Fixed-rate sampling
-  if ((int32_t)(micros() - nextTick) < 0) return;
-  nextTick += PERIOD_US;
-
-  // PPG: drain FIFO, keep newest IR sample
-  ppgSensor.check();
-  while (ppgSensor.available()) {
-    lastIR = ppgSensor.getFIFOIR();
-    ppgSensor.nextSample();
+  SampleChunk chunk;
+  if (xQueueReceive(chunkQueue, &chunk, 0) == pdTRUE) {
+    sendChunk(chunk);
   }
 
-  bool leadsOff = digitalRead(LO_PLUS) || digitalRead(LO_MINUS);
-  if (leadsOff) {
-    // Don't send flat/garbage ECG; restart the chunk
-    n = 0;
-    static uint32_t lastMsg = 0;
-    if (millis() - lastMsg > 2000) { Serial.println("Leads off - attach electrodes"); lastMsg = millis(); }
-    return;
-  }
-
-  c.ecg[n] = analogReadMilliVolts(ECG_PIN) / 1000.0f;   // volts
-  c.ppg[n] = (float)lastIR;                             // raw IR counts
-  n++;
-
-  if (n >= CHUNK) {
-    c.bodyTemp = bodyTemp; c.roomTemp = roomTemp; c.humidity = humidity;
-    if (xQueueSend(chunkQueue, &c, 0) != pdTRUE) Serial.println("queue full - dropping chunk");
-    n = 0;
-  }
+  checkApi();
+  drawDisplay();
 }
